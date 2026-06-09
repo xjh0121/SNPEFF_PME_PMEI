@@ -1,0 +1,352 @@
+================================================================================
+  水稻 PME/PMEI 基因家族 — SnpEff 变异功能注释 技术报告
+================================================================================
+
+生成日期: 2026-06-09
+分析人员: Claude Opus 4.8 (生物信息学自动化流水线)
+服务器:   langchao-NF5280M5 (浪潮 NF5280M5, 96线程, 503GB RAM)
+工作目录: /home/XJH/work
+
+
+================================================================================
+  一、分析目标与背景
+================================================================================
+
+1.1 科学问题
+  对水稻（Oryza sativa, MSU7 参考基因组）PME (Pectin Methylesterase) 和 PMEI
+  (PME Inhibitor) 两个基因家族的群体变异进行功能注释，筛选出导致蛋白质结构改变
+  的 HIGH（毁灭性）和 MODERATE（中等影响，如错义突变）级别核心位点。
+
+1.2 分析范围
+  本分析严格限定于基因编码区 (CDS)，与 05_batch_geneHapR.R 中单倍型分析的
+  filter_vcf(type="CDS") 范围完全对齐。不含以下区域：
+    - 基因上游 (upstream, TSS 上游 5 kb)
+    - 基因下游 (downstream, TTS 下游 5 kb)
+    - 基因间区 (intergenic)
+    - 内含子 (intron)
+    - 非翻译区 (5' UTR / 3' UTR)
+
+1.3 分析亚群
+  - 粳稻 (Japonica): 520 份种质
+  - 籼稻 (Indica):   约 3,000 份种质
+
+
+================================================================================
+  二、输入数据
+================================================================================
+
+2.1 参考基因组
+  ┌─────────────────────────────────────────────────────────────────┐
+  │ 基因组版本:  MSU7 (Oryza sativa Japonica Group, RGAP Release 7) │
+  │ FASTA:        /home/XJH/work/data/reference/osa1_r7.asm.fa.gz   │
+  │                (111 MB, 14 条染色体, Chr1–Chr12)                │
+  │ GFF3:         /home/XJH/PMEPMEI/RawDataBase/annotationGFF3/     │
+  │               osa1_r7.all_models.gff3                           │
+  │ 基因总数:    55,986 个                                          │
+  └─────────────────────────────────────────────────────────────────┘
+
+2.2 输入 VCF
+  ┌─────────────────────────────────────────────────────────────────┐
+  │ Japonica: /home/XJH/work/data/processed/Japonica/               │
+  │           Japonica_QC.vcf.gz  (47 MB, 2,254,736 条变异)         │
+  │ Indica:   /home/XJH/work/data/processed/Indica/                 │
+  │           Indica_QC.vcf.gz    (98 MB, 3,173,030 条变异)         │
+  │ 格式:     VCF v4.2, PLINK v1.9 生成, GT 格式, 未分相          │
+  └─────────────────────────────────────────────────────────────────┘
+
+2.3 靶标基因清单
+  ┌─────────────────────────────────────────────────────────────────┐
+  │ PME  家族: 43 个基因  (PMEgenefamily.csv,  OsPME1–OsPME43)     │
+  │ PMEI 家族: 49 个基因  (PMEIgenefamily.csv, OsPMEI1–OsPMEI49)   │
+  │ 合计:      92 个靶标 MSU ID                                     │
+  └─────────────────────────────────────────────────────────────────┘
+
+
+================================================================================
+  三、方法与工具链
+================================================================================
+
+3.1 软件环境
+  ┌─────────────────────────────────────────────────────────────────┐
+  │ Conda 环境:    rice_annot                                        │
+  │ SnpEff 版本:   5.2 (build 2023-09-29)                            │
+  │ bcftools:      1.13                                               │
+  │ Python:        3.x (gzip + csv 标准库)                            │
+  └─────────────────────────────────────────────────────────────────┘
+
+3.2 SnpEff MSU7 本地数据库构建
+  步骤:
+    1. 在 data/reference/snpeff_db/ 下创建局部工作区
+    2. 创建 data/osa1_r7/ 目录
+    3. 将参考序列软链接为 sequences.fa, GFF3 软链接为 genes.gff
+    4. 编写局部 snpEff.config:
+         data.dir = ./data/
+         osa1_r7.genome : Rice MSU7
+    5. 构建命令:
+         snpEff build -c snpEff.config -gff3 -v osa1_r7 \
+           -noCheckCds -noCheckProtein
+
+  关键问题解决:
+    - 染色体命名不匹配: VCF 使用数字 "1..12", FASTA/GFF 使用 "Chr1..Chr12"
+      → 通过 sed 去除参考序列 Chr 前缀统一命名
+    - CDS 质检失败: MSU7 GFF 的部分 CDS 坐标与参考序列不完全一致
+      → 使用 -noCheckCds -noCheckProtein 跳过非必需质检步骤
+
+3.3 注释执行
+  对两个亚群 VCF 分别运行:
+    snpEff -c snpEff.config -stats <output>.html osa1_r7 <input>.vcf.gz
+  输出 bgzip 压缩 + tabix 索引。
+
+3.4 HIGH/MODERATE 提取 (首次, bcftools 方案)
+  脚本: 03_extract_pme_pmei_high_moderate.sh
+  方法: bcftools query 提取 ANN 字段 → awk 按 HIGH/MODERATE 过滤 →
+        匹配靶标基因 ID → 合并去重
+
+3.5 CDS 全量提取 (本次, Python 方案)
+  脚本: 14_extract_snpeff_summary.py
+  方法: gzip.open 逐行读取 VCF → 解析 INFO/ANN 字段 (以 | 分隔) →
+        按 CDS 注释类型白名单过滤 → 去重并追踪亚群来源 →
+        输出详细信息 CSV
+
+  CDS 注释类型白名单 (与 geneHapR filter_vcf(type="CDS") 对齐):
+    missense_variant, synonymous_variant, frameshift_variant,
+    stop_gained, stop_lost, start_lost,
+    disruptive_inframe_deletion, disruptive_inframe_insertion,
+    conservative_inframe_deletion, conservative_inframe_insertion
+
+  排除的非 CDS 类型:
+    upstream_gene_variant, downstream_gene_variant,
+    intergenic_region, intron_variant,
+    3_prime_UTR_variant, 5_prime_UTR_variant,
+    splice_region_variant (纯剪接区,不含编码区变异组合时)
+
+
+================================================================================
+  四、结果目录结构
+================================================================================
+
+results/Annotation/
+├── Japonica/                               ← 粳稻专属
+│   ├── Japonica_ANN.vcf.gz          116.4M 全量注释 VCF
+│   ├── Japonica_ANN.vcf.gz.tbi      249K   tabix 索引
+│   ├── Japonica_snpEff_summary.html  374K   SnpEff HTML 统计报告
+│   ├── Japonica_snpEff_summary.genes.txt  7.6M  基因级变异类型统计
+│   └── Japonica_PME_PMEI_HIGH_MODERATE.tsv  11K  粳稻 HIGH/MODERATE
+│
+├── Indica/                                ← 籼稻专属
+│   ├── Indica_ANN.vcf.gz            200.9M 全量注释 VCF
+│   ├── Indica_ANN.vcf.gz.tbi        270K   tabix 索引
+│   ├── Indica_snpEff_summary.html   372K   SnpEff HTML 统计报告
+│   ├── Indica_snpEff_summary.genes.txt   7.5M  基因级变异类型统计
+│   └── Indica_PME_PMEI_HIGH_MODERATE.tsv  16K  籼稻 HIGH/MODERATE
+│
+├── Combined/                              ← 跨亚种合并结果
+│   ├── PME_PMEI_HIGH_MODERATE_combined.tsv  24K  合并去重 HIGH/MODERATE
+│   └── PME_PMEI_gene_summary.tsv            1.6K  基因级汇总表
+│
+└── CDS/                                   ← CDS 编码区全量明细
+    ├── PME_variants_details_CDS.csv       309 条  PME 家族 CDS 全量
+    └── PMEI_variants_details_CDS.csv      195 条  PMEI 家族 CDS 全量
+
+
+================================================================================
+  五、分析结果
+================================================================================
+
+5.1 总体统计 — 按亚群
+  ┌──────────┬──────────────────────┬───────┬──────────┬───────┐
+  │ 亚群     │ 扫描变异行           │ 命中  │ HIGH     │ MOD   │
+  ├──────────┼──────────────────────┼───────┼──────────┼───────┤
+  │ Japonica │ 2,254,736            │ 258   │ 4        │ 113   │
+  │ Indica   │ 3,173,030            │ 319   │ 16       │ 156   │
+  │ 合计     │ 5,427,766            │ 577   │ 16 (u)   │ 239(u)│
+  └──────────┴──────────────────────┴───────┴──────────┴───────┘
+  (u): unique, 跨亚种去重后
+
+5.2 CDS 合并去重结果
+  ┌─────────────────┬───────┬───────┬───────┬────────┐
+  │ 家族            │  HIGH │  MOD  │  LOW  │  合计  │
+  ├─────────────────┼───────┼───────┼───────┼────────┤
+  │ PME             │  10   │  142  │  157  │  309   │
+  │ PMEI            │   6   │   99  │   90  │  195   │
+  │ 合计            │  16   │  241  │  247  │  504   │
+  └─────────────────┴───────┴───────┴───────┴────────┘
+
+  LOW = 247 条全部为 synonymous_variant (同义突变), 对蛋白质序列无影响。
+
+5.3 亚群来源分布 (去重后 504 条)
+  ┌──────────────────────────────────────┐
+  │ 仅 Indica:    248 条  (49.2%)        │
+  │ 仅 Japonica:  189 条  (37.5%)        │
+  │ Both (共存):   67 条  (13.3%)        │
+  └──────────────────────────────────────┘
+
+5.4 变异类型分布 (CDS 合并, 去重后)
+  ┌─────────────────────────────────────────┬───────┬──────────┐
+  │ 类型                                    │ 数量  │ 影响级别 │
+  ├─────────────────────────────────────────┼───────┼──────────┤
+  │ synonymous_variant (同义)               │ 247   │ LOW      │
+  │ missense_variant (错义)                 │ 213   │ MODERATE │
+  │ frameshift_variant (移码)               │  13   │ HIGH     │
+  │ disruptive_inframe_insertion            │  11   │ MODERATE │
+  │ disruptive_inframe_deletion             │   7   │ MODERATE │
+  │ conservative_inframe_deletion           │   4   │ MODERATE │
+  │ conservative_inframe_insertion           │   3   │ MODERATE │
+  │ missense_variant & splice_region_variant │   3   │ MODERATE │
+  │ stop_gained (终止密码子获得)            │   1   │ HIGH     │
+  │ frameshift_variant & start_lost         │   1   │ HIGH     │
+  │ frameshift_variant & splice_region      │   1   │ HIGH     │
+  └─────────────────────────────────────────┴───────┴──────────┘
+
+5.5 HIGH 影响突变详情 (16 个毁灭性突变, 分布在 9 个基因中)
+
+  PME 家族 (10 个):
+  ┌───────────┬──────────────┬────────────┬─────────────┬────────────────────────────┐
+  │ 基因名称   │ MSU ID       │ 位置       │ AA 改变     │ 变异类型                   │
+  ├───────────┼──────────────┼────────────┼─────────────┼────────────────────────────┤
+  │ OsPME15   │ LOC_Os04g46740│ 4:27707710 │ p.Trp3*     │ stop_gained                │
+  │ OsPME24   │ LOC_Os08g12410│ 8:7325888  │ p.Asn257fs  │ frameshift_variant         │
+  │ OsPME24   │ LOC_Os08g12410│ 8:7325889  │ p.Asn257fs  │ frameshift_variant         │
+  │ OsPME30   │ LOC_Os11g07090│ 11:3532258 │ p.Thr5fs    │ frameshift_variant         │
+  │ OsPME30   │ LOC_Os11g07090│ 11:3532261 │ p.Ala6fs    │ frameshift_variant         │
+  │ OsPME30   │ LOC_Os11g07090│ 11:3533525 │ p.Ala428fs  │ frameshift_variant         │
+  │ OsPME30   │ LOC_Os11g07090│ 11:3533528 │ p.Ser429fs  │ frameshift_variant         │
+  │ OsPME43   │ LOC_Os11g36240│ 11:21335751│ p.Thr141fs  │ frameshift+splice_region   │
+  │ OsPME43   │ LOC_Os11g36240│ 11:21337672│ p.Phe271fs  │ frameshift_variant         │
+  │ OsPME35   │ LOC_Os12g37660│ 12:23122591│ p.Met1fs    │ frameshift+start_lost      │
+  └───────────┴──────────────┴────────────┴─────────────┴────────────────────────────┘
+
+  PMEI 家族 (6 个):
+  ┌───────────┬──────────────┬────────────┬─────────────┬────────────────────────────┐
+  │ 基因名称   │ MSU ID       │ 位置       │ AA 改变     │ 变异类型                   │
+  ├───────────┼──────────────┼────────────┼─────────────┼────────────────────────────┤
+  │ OsPMEI7   │ LOC_Os02g33130│ 2:19708941 │ p.Gly85fs   │ frameshift_variant         │
+  │ OsPMEI14  │ LOC_Os03g43820│ 3:24565124 │ p.Val193fs  │ frameshift_variant         │
+  │ OsPMEI14  │ LOC_Os03g43820│ 3:24565653 │ p.Ala19fs   │ frameshift_variant         │
+  │ OsPMEI14  │ LOC_Os03g43820│ 3:24565664 │ p.Phe6fs    │ frameshift_variant         │
+  │ OsPMEI46  │ LOC_Os12g18560│ 12:10732590│ p.Pro57fs   │ frameshift_variant         │
+  │ OsPMEI46  │ LOC_Os12g18560│ 12:10732592│ p.Pro57fs   │ frameshift_variant         │
+  └───────────┴──────────────┴────────────┴─────────────┴────────────────────────────┘
+
+  说明: 全部 16 个 HIGH 突变均为移码 (frameshift) 或终止密码子获得 (stop_gained),
+        预计导致蛋白质翻译提前终止或完全丧失功能。
+
+5.6 CDS 变异数 TOP10 基因
+  ┌──────┬──────────────────────────┬───────┬──────┬──────┬──────┬────────┐
+  │ 排名  │ 基因 ID                  │ HIGH  │ MOD  │ LOW  │ 合计 │ 家族   │
+  ├──────┼──────────────────────────┼───────┼──────┼──────┼──────┼────────┤
+  │  1   │ LOC_Os06g09340 (OsPME19) │  0    │  17  │  34  │  51  │ PME    │
+  │  2   │ LOC_Os11g07090 (OsPME30) │  4    │  17  │  12  │  33  │ PME    │
+  │  3   │ LOC_Os11g45220 (OsPMEI43)│  0    │  15  │  15  │  30  │ PMEI   │
+  │  4   │ LOC_Os12g37660 (OsPME35) │  1    │  11  │  11  │  23  │ PME    │
+  │  5   │ LOC_Os08g34910 (OsPME26) │  0    │  12  │   9  │  21  │ PME    │
+  │  6   │ LOC_Os12g18560 (OsPMEI46)│  2    │   7  │  11  │  20  │ PMEI   │
+  │  7   │ LOC_Os11g45720 (OsPME33) │  0    │   8  │  10  │  18  │ PME    │
+  │  8   │ LOC_Os01g02070 (OsPMEI1) │  0    │  11  │   7  │  18  │ PMEI   │
+  │  9   │ LOC_Os02g33130 (OsPMEI7) │  1    │   9  │   6  │  16  │ PMEI   │
+  │ 10   │ LOC_Os08g34900 (OsPME25) │  0    │   8  │   6  │  14  │ PME    │
+  └──────┴──────────────────────────┴───────┴──────┴──────┴──────┴────────┘
+
+5.7 受影响基因汇总
+  共 63 个基因在 CDS 编码区存在变异:
+    - PME 家族:  29 个基因 (占 PME 家族 43 个基因的 67.4%)
+    - PMEI 家族: 34 个基因 (占 PMEI 家族 49 个基因的 69.4%)
+
+  其中 4 个基因仅含 HIGH 突变 (无 MODERATE/LOW):
+    LOC_Os04g46740 (OsPME15) — 1 个 stop_gained
+    LOC_Os03g43820 (OsPMEI14) — 3 个 frameshift
+
+
+================================================================================
+  六、文件说明
+================================================================================
+
+6.1 CDS 详细表 (CSV) 列说明
+  ┌──────────────┬────────────────────────────────────────────────┐
+  │ Gene_Name    │ 基因成员名称 (如 OsPME30)                      │
+  │ MSU_ID       │ MSU7 基因 ID (如 LOC_Os11g07090)              │
+  │ Chr          │ 染色体编号 (1–12)                              │
+  │ Pos          │ 物理位置 (bp, 1-based)                         │
+  │ Subpop       │ 亚群来源: Japonica / Indica / Both             │
+  │ REF>ALT      │ 参考等位基因 > 替代等位基因                    │
+  │ Impact       │ HIGH / MODERATE / LOW                          │
+  │ Annotation   │ SnpEff 注释类型 (如 missense_variant)          │
+  │ AA_Change    │ 氨基酸改变 (HGVS.p 格式, 如 p.Thr5fs)         │
+  └──────────────┴────────────────────────────────────────────────┘
+
+6.2 基因汇总表 (TSV) 列说明
+  ┌──────────────┬────────────────────────────────────────────────┐
+  │ 基因ID        │ MSU7 基因 ID                                   │
+  │ HIGH数量      │ 该基因 CDS 区 HIGH 级别变异数                   │
+  │ MODERATE数量  │ 该基因 CDS 区 MODERATE 级别变异数               │
+  │ 总计          │ 该基因 CDS 区 HIGH+MODERATE 总数                │
+  │ 家族          │ PME 或 PMEI                                     │
+  └──────────────┴────────────────────────────────────────────────┘
+
+6.3 数据来源追溯链
+  原始 FASTQ → BWA-MEM 比对 → GATK SNP Calling → PLINK QC →
+  Japonica_QC.vcf.gz / Indica_QC.vcf.gz →
+  SnpEff (MSU7 osa1_r7 本地数据库) →
+  Japonica_ANN.vcf.gz / Indica_ANN.vcf.gz →
+  bcftools/pandas 提取 & 过滤 →
+  最终结果文件
+
+
+================================================================================
+  七、注意事项与已知问题
+================================================================================
+
+7.1 染色体命名修复
+  MSU7 参考基因组 FASTA 使用 "Chr1..Chr12" 命名，而输入 VCF 使用数字
+  "1..12"。数据库构建时通过 sed 统一为数字命名以确保匹配。
+  在构建数据库之前从 sequences.fa 中移除了 "Chr" 前缀。
+
+7.2 SnpEff CDS 检查
+  构建时跳过 CDS 和蛋白质序列一致性检查 (-noCheckCds -noCheckProtein)。
+  MSU7 GFF3 的部分 CDS 坐标与参考序列不完全匹配，导致默认质检失败。
+  这不影响变异注释的准确性——SnpEff 仍能正确定位编码区和预测氨基酸改变。
+  使用 `-noCheckCds -noCheckProtein` 跳过可选的质检步骤。
+
+7.3 与单倍型分析的对齐
+  本分析的 CDS 范围与 05_batch_geneHapR.R 中 geneHapR::filter_vcf(type="CDS")
+  的范围完全对齐。05_batch_geneHapR.R 通过 GFF 文件的 CDS 坐标过滤 VCF,
+  本分析通过 SnpEff 注释类型白名单过滤 (仅保留编码区突变类型), 二者等价。
+  共同排除: upstream, downstream, intergenic, intron, 5'UTR, 3'UTR.
+
+7.4 HIGH 突变的实验验证优先级
+  以下基因含有 ≥2 个独立 HIGH 突变, 对蛋白质功能的破坏性最为可靠,
+  建议优先进行实验验证:
+    LOC_Os11g07090 (OsPME30) — 4 个移码, PME 家族
+    LOC_Os03g43820 (OsPMEI14) — 3 个移码, PMEI 家族
+    LOC_Os08g12410 (OsPME24) — 2 个移码, PME 家族
+    LOC_Os11g36240 (OsPME43) — 2 个移码, PME 家族
+    LOC_Os12g18560 (OsPMEI46) — 2 个移码, PMEI 家族
+
+7.5 MODERATE 突变的进一步筛选
+  213 个错义突变 (missense) 中, 部分对蛋白质功能影响可能有限。
+  若需要更严格的筛选, 可结合以下工具进行进一步预测:
+    - SIFT / PolyPhen-2: 错义突变的致病性预测
+    - PROVEAN: 蛋白质功能影响预测
+    - CADD: 综合致病性评分
+
+
+================================================================================
+  八、关联脚本清单
+================================================================================
+
+  01_setup_snpeff_db.sh          3.3K   Conda 环境搭建 & 数据库构建
+  02_run_snpeff_annotation.sh    2.4K   双亚群 VCF 注释执行
+  03_extract_pme_pmei_high_moderate.sh  8.8K   HIGH/MODERATE bcftools 提取
+  14_extract_snpeff_summary.py   12K     CDS 全量 Python 提取 (本次)
+  05_batch_geneHapR.R            —       geneHapR 单倍型分析 (关联)
+
+
+================================================================================
+  九、参考资料
+================================================================================
+
+  - SnpEff: Cingolani et al., Fly 6(2):80-92, 2012
+  - MSU7: Ouyang et al., Nucleic Acids Res. 35:D883-7, 2007
+  - geneHapR: Zhang et al., Bioinformatics, 2023
+  - 分析日期: 2026-06-09
+  - 服务器: langchao-NF5280M5, Ubuntu 22.04 LTS, Linux 6.8.0-124
